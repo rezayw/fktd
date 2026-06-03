@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fktd"
+version = "0.1.0"
+description = "FKTD — Fraud KYC KTP Detector: OCR + strict cross-validation for Indonesian ID cards (KTP)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "rezayw4" }]
+keywords = ["ocr", "ktp", "kyc", "fraud-detection", "indonesia", "tesseract"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "opencv-python>=4.10",
+    "Pillow>=10.4",
+    "pydantic>=2.8",
+    "python-dateutil>=2.9",
+    "numpy>=1.26",
+    "easyocr>=1.7",
+]
+
+[project.optional-dependencies]
+# PaddleOCR opsional: paddlepaddle sering gagal di-install di Apple Silicon,
+# jadi tidak dijadikan dependency inti agar `pip install fktd` selalu sukses.
+paddle = ["paddleocr>=2.8", "paddlepaddle>=2.6"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/rezayw4/Fraud-KYC-KTP-Detector"
+Issues = "https://github.com/rezayw4/Fraud-KYC-KTP-Detector/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fktd"]
