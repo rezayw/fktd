@@ -99,6 +99,34 @@ Hasil **PASS** bila: semua field wajib terisi, tidak ada kegagalan CRITICAL, dan
 `FKTD(wilayah_provider=...)`: `"auto"` (default, snapshot + API), `"api"` (live),
 `"local"` (offline).
 
+## ⚠️ Disclaimer
+
+**Khusus KTP elektronik (KTP-el / e-KTP).** FKTD dirancang untuk format **e-KTP**
+— standar KTP Indonesia sejak 2011 dengan masa berlaku **SEUMUR HIDUP**. Aturan
+seperti "Berlaku Hingga harus SEUMUR HIDUP" **tidak berlaku** untuk KTP non-
+elektronik / KTP lama (sebelum 2011) yang masih memuat tanggal kedaluwarsa —
+kartu semacam itu akan ditandai gagal oleh FKTD karena memang sudah tidak berlaku.
+
+**Validasi bersifat struktural & heuristik, BUKAN verifikasi resmi:**
+
+- Pengecekan NIK & wilayah hanya memvalidasi **struktur dan konsistensi** data di
+  kartu. FKTD **tidak** mengakses database kependudukan resmi (Dukcapil), jadi
+  **tidak dapat memastikan** sebuah NIK benar-benar terdaftar atau milik seseorang.
+- Hasil `PASS` **tidak menjamin** KTP asli; hasil `FAIL` **tidak selalu berarti**
+  pemalsuan (bisa karena OCR meleset, kartu lama, atau foto berkualitas rendah).
+- `risk_score` adalah indikator bantu, bukan keputusan hukum.
+
+**Untuk KYC produksi**, hasil FKTD harus dikombinasikan dengan **verifikasi resmi**
+ke Dukcapil/penyedia berlisensi (mis. layanan verifikasi NIK pemerintah) dan,
+bila perlu, peninjauan manual.
+
+**Privasi.** KTP memuat data pribadi (NIK, nama, alamat). Pastikan pemrosesan
+mematuhi **UU PDP (UU No. 27/2022)** dan regulasi terkait: punya dasar hukum/
+persetujuan, batasi penyimpanan, dan amankan datanya. Library ini tidak mengirim
+gambar KTP ke mana pun; hanya pemanggilan API **data wilayah publik** (kode
+provinsi/kab-kota) yang dilakukan ke jaringan — dan itu pun bisa dimatikan dengan
+`wilayah_provider="local"`.
+
 ## Lisensi
 
 MIT
