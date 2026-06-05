@@ -1,132 +1,241 @@
 # FKTD — Fraud KYC KTP Detector
 
-OCR multi-engine + validasi silang **ketat** untuk KTP Indonesia. Bukan sekadar
-cek field kosong — FKTD memanfaatkan struktur NIK untuk mendeteksi data palsu.
+[![PyPI version](https://img.shields.io/pypi/v/fktd.svg)](https://pypi.org/project/fktd/)
+[![Python versions](https://img.shields.io/pypi/pyversions/fktd.svg)](https://pypi.org/project/fktd/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-## Flow
+Multi-engine OCR plus strict cross-validation for Indonesian ID cards (KTP).
+
+Most validators only check whether a field is empty. FKTD also decodes the 16-digit
+NIK, which encodes the cardholder's birth date, sex, province, and regency, and checks
+those against the printed fields. A card where the NIK says South Jakarta but the printed
+city says West Jakarta will fail, even though every field is filled in.
+
+This is structural validation, not identity verification. It does not talk to Dukcapil.
+See [Disclaimer](#disclaimer).
+
+## Contents
+
+- [Pipeline](#pipeline)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Usage](#usage)
+- [API](#api)
+- [Extracted fields](#extracted-fields)
+- [Fraud rules](#fraud-rules)
+- [Pass criteria](#pass-criteria)
+- [Region data](#region-data)
+- [Disclaimer](#disclaimer)
+- [License](#license)
+
+## Pipeline
 
 ```
-upload gambar ──▶ OCR (EasyOCR / PaddleOCR) ──▶ ekstraksi field ──▶ deteksi fraud ──▶ FraudResult
+image -> OCR (EasyOCR / PaddleOCR) -> field extraction -> fraud rules -> FraudResult
 ```
 
-## Instalasi
+`process()` runs OCR, parses the text into 19 fields, detects the photo and signature,
+runs the rule engine, and returns a `FraudResult` with `is_passed`, a `risk_score`
+(0–100), and the per-rule breakdown.
 
-```bash
-pip install fktd            # langsung lengkap: EasyOCR + deteksi fraud
-```
+## Requirements
 
-Cukup `pip install fktd` — EasyOCR sudah termasuk, jalan di mana saja (termasuk
-macOS / Apple Silicon), tanpa perlu install binary sistem.
-
-Mau engine PaddleOCR (akurasi ekstra, ideal di server Linux)? Tambahkan opsional:
-
-```bash
-pip install 'fktd[paddle]'  # opsional; paddlepaddle bisa rewel di Apple Silicon
-```
-
-| Engine | Status | Kapan dipakai |
+| | Minimum | Notes |
 |---|---|---|
-| **EasyOCR** | Sudah termasuk | Default. Mulus di Mac, native bahasa Indonesia. |
-| **PaddleOCR** | Opsional `[paddle]` | Akurasi & kecepatan terbaik untuk dokumen; paling pas di Linux. |
+| Python | 3.9 | CPython, 64-bit. Tested through 3.12. |
+| OS | macOS / Linux / Windows | Apple Silicon works without extra setup. |
+| RAM | ~4 GB | EasyOCR loads PyTorch and model weights into memory. |
+| Disk | ~2–3 GB | PyTorch and OpenCV wheels are large; EasyOCR weights add ~100 MB. |
+| Network | once | EasyOCR downloads weights on first run. The region API is optional. |
 
-## Pemakaian
+Core dependencies (pulled in automatically): `easyocr>=1.7` (brings PyTorch),
+`opencv-python>=4.10`, `Pillow>=10.4`, `numpy>=1.26`, `pydantic>=2.8`,
+`python-dateutil>=2.9`.
+
+The first `FKTD()` call downloads EasyOCR weights and is slow. After that it runs offline
+unless you enable the live region API.
+
+## Install
+
+```bash
+pip install fktd
+```
+
+EasyOCR is included and needs no system binaries. PaddleOCR is optional:
+
+```bash
+pip install "fktd[paddle]"   # paddlepaddle is unreliable on Apple Silicon
+```
+
+From source:
+
+```bash
+git clone https://github.com/rezayw/fktd.git
+cd fktd
+pip install -e ".[dev]"      # pytest + ruff
+```
+
+| Engine | Status | Notes |
+|---|---|---|
+| EasyOCR | included | Default. Indonesian out of the box, fine on macOS. |
+| PaddleOCR | extra `[paddle]` | Higher accuracy/speed; best on Linux. |
+
+## Usage
 
 ```python
 from fktd import FKTD
 
-detector = FKTD(engine="easyocr")  # atau engine="paddle"
+detector = FKTD(engine="easyocr")        # or engine="paddle"
 result = detector.process("ktp.jpg")
 
-print(result.is_passed)           # True/False
-print(result.risk_score)          # 0 (aman) .. 100 (mencurigakan)
-print(result.summary())           # daftar check yang gagal
-print(result.data.model_dump())   # semua field hasil OCR
+result.is_passed          # bool
+result.risk_score         # 0 (safe) .. 100 (suspicious)
+result.summary()          # failed checks as text
+result.data.model_dump()  # all extracted fields
 ```
 
-## Field yang diekstrak (20)
+`summary()` looks like:
 
-Provinsi · Kota/Kabupaten · NIK · Nama · Tempat Lahir · Tgl Lahir · Jenis Kelamin ·
-Gol. Darah · Alamat · RT/RW · Kel/Desa · Kecamatan · Agama · Status Perkawinan ·
-Pekerjaan · Kewarganegaraan · Berlaku Hingga · Tempat & Tgl Dikeluarkan ·
-Foto (bool) · Tanda Tangan (bool)
+```
+[FAIL] risk_score=55
+  - (critical) nik.province_match: Provinsi di NIK (DKI JAKARTA) != field (JAWA BARAT)
+  - (critical) vision.foto: Foto tidak terdeteksi
+```
 
-## Aturan deteksi fraud
+## API
 
-**Kelengkapan** — semua field wajib harus terisi (kosong = CRITICAL).
+### `FKTD(...)`
 
-**Cross-check NIK** (NIK ter-encode):
+```python
+FKTD(
+    engine="easyocr",          # "easyocr" | "paddle" | an OCREngine instance
+    lang=None,                 # OCR language override
+    risk_threshold=25,         # pass requires risk_score < this
+    min_confidence=60.0,       # OCR confidence floor for critical fields
+    detect_vision=True,        # run photo + signature detection
+    wilayah_provider="auto",   # "auto" | "api" | "local"
+    **engine_kwargs,           # forwarded to the engine
+)
+```
 
-| Cek | Severity |
+| Method | Returns | Notes |
+|---|---|---|
+| `process(image, today=None)` | `FraudResult` | Full pipeline. |
+| `extract_fields(image)` | `KTPData` | OCR + extraction only, no rules. |
+
+`image` accepts a path, bytes, a PIL image, or a NumPy array. `today` overrides the
+reference date used for age and birth-date checks (useful in tests).
+
+### `FraudResult`
+
+| Field | Type | Notes |
+|---|---|---|
+| `is_passed` | `bool` | Overall result. |
+| `risk_score` | `int` | 0–100. |
+| `checks` | `list[FraudCheck]` | Every rule, passed and failed. |
+| `failed_checks` | `list[FraudCheck]` | Failed rules only (property). |
+| `data` | `KTPData` | Extracted fields. |
+| `summary()` | `str` | Status plus failed checks. |
+
+`FraudCheck` carries `code`, `passed`, `severity` (`info` / `warning` / `critical`),
+`message`, and `weight` (added to `risk_score` on failure).
+
+## Extracted fields
+
+19 text fields: Province, City/Regency, NIK, Name, Place of Birth, Date of Birth, Sex,
+Blood Type, Address, RT/RW, Village (Kel/Desa), District (Kecamatan), Religion, Marital
+Status, Occupation, Citizenship, Valid Until, Place Issued, Date Issued.
+
+Two boolean flags from vision: `has_foto`, `has_tanda_tangan`.
+
+## Fraud rules
+
+Each rule emits a `FraudCheck`. A failure adds its weight to `risk_score`, capped at 100.
+
+**Completeness** — 16 required fields. Empty is `CRITICAL`, weight 15 each. Blood type and
+the issued-at/on fields are not required.
+
+**NIK cross-check** (values encoded in the NIK):
+
+| Check | Severity | Weight |
+|---|---|---|
+| NIK is exactly 16 digits | CRITICAL | 30 |
+| Birth date in NIK == Date of Birth field | CRITICAL | 30 |
+| Sex in NIK (day > 40 means female) == Sex field | CRITICAL | 25 |
+
+**Location** (NIK codes vs. official region data):
+
+| Check | Severity | Weight |
+|---|---|---|
+| Province code (2 digits) known and matches Province | CRITICAL | 25 |
+| Regency code (4 digits) known and matches City/Regency | CRITICAL | 25 |
+
+**Enums** (exact match):
+
+| Field | Allowed | Severity | Weight |
+|---|---|---|---|
+| Sex | LAKI-LAKI, PEREMPUAN | CRITICAL | 20 |
+| Religion | ISLAM, KRISTEN, KRISTEN PROTESTAN, KATOLIK, HINDU, BUDHA, KONGHUCU | CRITICAL | 20 |
+| Citizenship | WNI, WNA | CRITICAL | 20 |
+| Marital Status | BELUM KAWIN, KAWIN, CERAI HIDUP, CERAI MATI | WARNING | 10 |
+| Blood Type | A, B, AB, O, - | WARNING | 5 |
+
+**Text format:**
+
+- Field values must be uppercase (`WARNING`, 10).
+- Name must not contain digits (`CRITICAL`, 20).
+- RT/RW matches `NNN/NNN`. Birth date must parse, not be in the future (`CRITICAL`, 25),
+  and imply an age <= 120.
+- "Valid Until" must be `SEUMUR HIDUP` (`CRITICAL`, 25). e-KTPs since 2016 are valid for
+  life; an explicit expiry date means an old or invalid card.
+
+**OCR confidence** — confidence below `min_confidence` on NIK, Name, or Date of Birth adds
+`WARNING` (8).
+
+**Vision** — missing photo is `CRITICAL` (20); missing signature is `WARNING` (10).
+
+## Pass criteria
+
+`is_passed` is true only when all of:
+
+1. all required fields present,
+2. no failed `CRITICAL` checks,
+3. `risk_score < risk_threshold` (default 25).
+
+## Region data
+
+`wilayah_provider` controls where region codes are resolved:
+
+| Mode | Behaviour |
 |---|---|
-| NIK tepat 16 digit | CRITICAL |
-| Tgl lahir di NIK == field Tgl Lahir | CRITICAL |
-| Gender di NIK (DD>40 = perempuan) == field Jenis Kelamin | CRITICAL |
+| `auto` (default) | Local snapshot first, live API for codes the snapshot lacks. |
+| `api` | Always hit the live region API (emsifa). |
+| `local` | Snapshot only, no network. |
 
-**Validasi lokasi (via API wilayah)** — kode di NIK dicocokkan ke data wilayah
-resmi (API emsifa + snapshot offline 514 kab/kota):
+```python
+FKTD(wilayah_provider="local")   # no outbound requests
+```
 
-| Cek | Severity |
-|---|---|
-| Kode provinsi (2 digit) valid & cocok field Provinsi | CRITICAL |
-| Kode kab/kota (4 digit) valid & cocok field Kota/Kabupaten | CRITICAL |
+## Disclaimer
 
-> Contoh fraud: NIK `3171...` = Jakarta Selatan, tapi kartu tertulis "JAKARTA
-> BARAT" (`3174`) → terdeteksi tidak cocok.
+**e-KTP only.** FKTD targets the electronic KTP (KTP-el), the standard since 2011, valid
+for life. Rules like "Valid Until must be SEUMUR HIDUP" do not apply to pre-2011 cards that
+carry an expiry date; those will fail because they are no longer valid.
 
-**Enum (exact match) — nilai resmi saja:**
+**Structural, not official.** NIK and region checks validate the structure and internal
+consistency of the data on the card. FKTD does not access Dukcapil, so it cannot confirm a
+NIK is registered or belongs to a real person. `PASS` does not prove the card is genuine;
+`FAIL` does not prove forgery (it can be a bad scan, an old card, or an OCR miss).
+`risk_score` is an indicator, not a decision.
 
-| Field | Nilai resmi |
-|---|---|
-| Jenis Kelamin | LAKI-LAKI, PEREMPUAN |
-| Agama | ISLAM, KRISTEN, KRISTEN PROTESTAN, KATOLIK, HINDU, BUDHA, KONGHUCU (6 yang diakui) |
-| Status Perkawinan | BELUM KAWIN, KAWIN, CERAI HIDUP, CERAI MATI |
-| Kewarganegaraan | WNI, WNA |
-| Gol. Darah | A, B, AB, O, - |
+For production KYC, combine FKTD with official verification (Dukcapil or a licensed NIK
+provider) and manual review where needed.
 
-**Format teks KTP asli:**
-- Semua nilai field (setelah `:`) harus **HURUF KAPITAL**.
-- **Nama tidak boleh mengandung angka**.
-- RT/RW = `NNN/NNN`; tanggal lahir valid & wajar (umur 0–120, tidak di masa depan).
-- **Berlaku Hingga harus `SEUMUR HIDUP`** (e-KTP sejak 2016 berlaku seumur hidup;
-  tanggal kedaluwarsa = kartu lama/tidak valid).
+**Privacy.** A KTP holds personal data. Make sure your use complies with Indonesia's UU PDP
+(Law No. 27/2022): lawful basis or consent, limited retention, secured storage. FKTD never
+uploads card images; the only outbound traffic is the optional region API (province/regency
+codes), which `wilayah_provider="local"` disables.
 
-**OCR confidence** — confidence rendah pada NIK/Nama/Tgl Lahir menaikkan risiko.
+## License
 
-**Vision** — keberadaan foto (deteksi wajah) & tanda tangan.
-
-Hasil **PASS** bila: semua field wajib terisi, tidak ada kegagalan CRITICAL, dan
-`risk_score < risk_threshold` (default 25). Mode data wilayah diatur lewat
-`FKTD(wilayah_provider=...)`: `"auto"` (default, snapshot + API), `"api"` (live),
-`"local"` (offline).
-
-## ⚠️ Disclaimer
-
-**Khusus KTP elektronik (KTP-el / e-KTP).** FKTD dirancang untuk format **e-KTP**
-— standar KTP Indonesia sejak 2011 dengan masa berlaku **SEUMUR HIDUP**. Aturan
-seperti "Berlaku Hingga harus SEUMUR HIDUP" **tidak berlaku** untuk KTP non-
-elektronik / KTP lama (sebelum 2011) yang masih memuat tanggal kedaluwarsa —
-kartu semacam itu akan ditandai gagal oleh FKTD karena memang sudah tidak berlaku.
-
-**Validasi bersifat struktural & heuristik, BUKAN verifikasi resmi:**
-
-- Pengecekan NIK & wilayah hanya memvalidasi **struktur dan konsistensi** data di
-  kartu. FKTD **tidak** mengakses database kependudukan resmi (Dukcapil), jadi
-  **tidak dapat memastikan** sebuah NIK benar-benar terdaftar atau milik seseorang.
-- Hasil `PASS` **tidak menjamin** KTP asli; hasil `FAIL` **tidak selalu berarti**
-  pemalsuan (bisa karena OCR meleset, kartu lama, atau foto berkualitas rendah).
-- `risk_score` adalah indikator bantu, bukan keputusan hukum.
-
-**Untuk KYC produksi**, hasil FKTD harus dikombinasikan dengan **verifikasi resmi**
-ke Dukcapil/penyedia berlisensi (mis. layanan verifikasi NIK pemerintah) dan,
-bila perlu, peninjauan manual.
-
-**Privasi.** KTP memuat data pribadi (NIK, nama, alamat). Pastikan pemrosesan
-mematuhi **UU PDP (UU No. 27/2022)** dan regulasi terkait: punya dasar hukum/
-persetujuan, batasi penyimpanan, dan amankan datanya. Library ini tidak mengirim
-gambar KTP ke mana pun; hanya pemanggilan API **data wilayah publik** (kode
-provinsi/kab-kota) yang dilakukan ke jaringan — dan itu pun bisa dimatikan dengan
-`wilayah_provider="local"`.
-
-## Lisensi
-
-MIT
+[MIT](LICENSE)

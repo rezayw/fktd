@@ -21,6 +21,13 @@ venv/
 .vscode/
 .idea/
 
+# Secrets — JANGAN pernah commit token/kredensial
+token
+*.token
+.pypirc
+*.pem
+.env
+
 # OCR model caches
 ~/.EasyOCR/
 
